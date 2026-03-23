@@ -1,0 +1,2014 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect, useRef } from 'react';
+import { GoogleGenAI, GenerateContentResponse, ThinkingLevel, Modality } from "@google/genai";
+import { motion, AnimatePresence } from 'motion/react';
+import ReactMarkdown from 'react-markdown';
+import { jsPDF } from 'jspdf';
+import * as XLSX from 'xlsx';
+import mammoth from 'mammoth';
+import { 
+  Calculator, 
+  Briefcase, 
+  Calendar, 
+  TrendingUp, 
+  FileSearch, 
+  Home, 
+  FileText, 
+  ChevronLeft,
+  Newspaper,
+  Download,
+  X,
+  ExternalLink,
+  Search,
+  RefreshCw,
+  ClipboardList,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
+  Cpu,
+  LayoutGrid,
+  UploadCloud
+} from 'lucide-react';
+
+// Función para obtener la instancia de AI de forma perezosa
+const getAI = () => {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    console.warn("GEMINI_API_KEY no encontrada en el entorno.");
+  }
+  return new GoogleGenAI({ apiKey: apiKey || '' });
+};
+
+export default function App() {
+  const [showSplash, setShowSplash] = useState(true);
+  const [activeSection, setActiveSection] = useState('inicio');
+  const [inputText, setInputText] = useState("");
+  const [loading, setLoading] = useState<Record<string, boolean>>({});
+  const [results, setResults] = useState<Record<string, { resumen: string; analitico: string; consejos?: string; rubros?: string[]; sources?: { title: string; url: string }[] }>>({});
+  const [activeTabs, setActiveTabs] = useState<Record<string, 'rapida' | 'analitica' | 'consejos' | 'rubros'>>({});
+  const [chatHistories, setChatHistories] = useState<Record<string, { role: string; parts: { text: string }[] }[]>>({});
+  const [marketData, setMarketData] = useState<any>(null);
+  const [loadingMarket, setLoadingMarket] = useState(false);
+  const [news, setNews] = useState<any[]>([]);
+  const [newsBriefing, setNewsBriefing] = useState<string>("");
+  const [loadingNews, setLoadingNews] = useState(false);
+  const [loadingBriefing, setLoadingBriefing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<string>("");
+  const [showNewsBriefing, setShowNewsBriefing] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [showUploadModal, setShowUploadModal] = useState(false);
+  const [halResponseText, setHalResponseText] = useState<string | null>(null);
+  const [halStatus, setHalStatus] = useState<'idle' | 'listening' | 'thinking' | 'speaking' | 'processing'>('idle');
+  const [halTranscript, setHalTranscript] = useState("");
+  const [halInputText, setHalInputText] = useState("");
+  const [showTextInput, setShowTextInput] = useState(false);
+  const [hasGreeted, setHasGreeted] = useState(false);
+  const synthRef = useRef<SpeechSynthesis | null>(null);
+  const audioSessionIdRef = useRef(0);
+  const aiSessionIdRef = useRef(0);
+  const audioSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const humNodeRef = useRef<GainNode | null>(null);
+
+  const initAudio = () => {
+    if (!audioCtxRef.current) {
+      audioCtxRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
+    }
+    if (audioCtxRef.current.state === 'suspended') {
+      audioCtxRef.current.resume();
+    }
+  };
+
+  const playStartupBeep = () => {
+    initAudio();
+    if (!audioCtxRef.current) return;
+    const ctx = audioCtxRef.current;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(900, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(600, ctx.currentTime + 0.1);
+    
+    gain.gain.setValueAtTime(0.05, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.15);
+    
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    
+    osc.start();
+    osc.stop(ctx.currentTime + 0.15);
+  };
+
+  const startProcessingHum = () => {
+    initAudio();
+    if (!audioCtxRef.current) return;
+    const ctx = audioCtxRef.current;
+    
+    // 1. Oscilador principal (50Hz)
+    const osc1 = ctx.createOscillator();
+    const gain1 = ctx.createGain();
+    osc1.type = 'sine';
+    osc1.frequency.setValueAtTime(50, ctx.currentTime);
+    gain1.gain.setValueAtTime(0, ctx.currentTime);
+    gain1.gain.linearRampToValueAtTime(0.03, ctx.currentTime + 0.2);
+    
+    // 2. Oscilador secundario para efecto de "beating" (51.5Hz)
+    const osc2 = ctx.createOscillator();
+    const gain2 = ctx.createGain();
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(51.5, ctx.currentTime);
+    gain2.gain.setValueAtTime(0, ctx.currentTime);
+    gain2.gain.linearRampToValueAtTime(0.02, ctx.currentTime + 0.2);
+
+    // 3. Ruido de fondo sutil (simula ventiladores)
+    const bufferSize = 2 * ctx.sampleRate;
+    const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const output = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      output[i] = Math.random() * 2 - 1;
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = noiseBuffer;
+    noise.loop = true;
+    const noiseFilter = ctx.createBiquadFilter();
+    noiseFilter.type = 'lowpass';
+    noiseFilter.frequency.setValueAtTime(300, ctx.currentTime);
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0, ctx.currentTime);
+    noiseGain.gain.linearRampToValueAtTime(0.015, ctx.currentTime + 0.5);
+
+    osc1.connect(gain1);
+    osc2.connect(gain2);
+    noise.connect(noiseFilter);
+    noiseFilter.connect(noiseGain);
+    
+    const masterGain = ctx.createGain();
+    gain1.connect(masterGain);
+    gain2.connect(masterGain);
+    noiseGain.connect(masterGain);
+    masterGain.connect(ctx.destination);
+
+    osc1.start();
+    osc2.start();
+    noise.start();
+    
+    humNodeRef.current = masterGain;
+  };
+
+  const stopProcessingHum = () => {
+    if (humNodeRef.current && audioCtxRef.current) {
+      const ctx = audioCtxRef.current;
+      const gain = humNodeRef.current;
+      gain.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.8);
+      setTimeout(() => {
+        try { gain.disconnect(); } catch(e) {}
+      }, 1000);
+    }
+  };
+
+  useEffect(() => {
+    synthRef.current = window.speechSynthesis;
+    
+    return () => {
+      if (synthRef.current) synthRef.current.cancel();
+    };
+  }, [showSplash, hasGreeted]);
+
+  const stopSpeaking = () => {
+    // Incrementar ID de sesión para invalidar peticiones TTS y AI pendientes
+    audioSessionIdRef.current += 1;
+    aiSessionIdRef.current += 1;
+    
+    if (synthRef.current) {
+      synthRef.current.cancel();
+    }
+    if (audioSourceRef.current) {
+      try { audioSourceRef.current.stop(); } catch(e) {}
+      audioSourceRef.current = null;
+    }
+    setIsSpeaking(false);
+    setHalStatus('idle');
+    stopProcessingHum();
+  };
+
+  const speakText = async (text: string, force: boolean = false) => {
+    // Si hay algo sonando o procesándose, lo matamos primero
+    stopSpeaking();
+    
+    const sessionId = audioSessionIdRef.current;
+
+    const cleanText = text
+      .replace(/\[CORTE\]/g, '')
+      .replace(/\[RUBROS\].*?\[RUBROS\]/gs, '')
+      .replace(/[#*`]/g, '')
+      .trim();
+
+    if (!cleanText) return;
+
+    setIsSpeaking(true);
+    setHalStatus('processing'); 
+    playStartupBeep();
+    startProcessingHum();
+
+    try {
+      console.log("Generando audio profesional masculino para:", cleanText.substring(0, 50) + "...");
+      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY || '' });
+      
+      const ttsPromise = ai.models.generateContent({
+        model: "gemini-2.5-flash-preview-tts",
+        contents: { 
+          parts: [{ 
+            text: `Dilo con voz de hombre, con elegancia, lenguaje estrictamente profesional y un marcado acento argentino (rioplatense). Habla de forma ágil, clara y muy natural, como un auditor senior: ${cleanText}` 
+          }] 
+        },
+        config: {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: 'Charon' },
+            },
+          },
+        },
+      });
+
+      const timeoutPromise = new Promise((_, reject) => 
+        setTimeout(() => reject(new Error("TTS Timeout")), 6000)
+      );
+
+      const response = await Promise.race([ttsPromise, timeoutPromise]) as GenerateContentResponse;
+
+      // Si la sesión cambió mientras esperábamos la API, descartamos el resultado
+      if (sessionId !== audioSessionIdRef.current) return;
+
+      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (base64Audio && audioCtxRef.current) {
+        const ctx = audioCtxRef.current;
+        if (ctx.state === 'suspended') await ctx.resume();
+
+        const binaryString = window.atob(base64Audio.replace(/\s/g, ''));
+        const len = binaryString.length;
+        const bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) bytes[i] = binaryString.charCodeAt(i);
+        
+        const safeLen = Math.floor(len / 2);
+        const int16Data = new Int16Array(bytes.buffer, 0, safeLen);
+        const float32Data = new Float32Array(int16Data.length);
+        for (let i = 0; i < int16Data.length; i++) float32Data[i] = int16Data[i] / 32768.0;
+        
+        const audioBuffer = ctx.createBuffer(1, float32Data.length, 24000);
+        audioBuffer.copyToChannel(float32Data, 0);
+        
+        setHalStatus('speaking'); 
+        const source = ctx.createBufferSource();
+        source.buffer = audioBuffer;
+        
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(1000, ctx.currentTime);
+        filter.Q.setValueAtTime(0.5, ctx.currentTime);
+        
+        source.connect(filter);
+        filter.connect(ctx.destination);
+        
+        source.onended = () => {
+          if (sessionId === audioSessionIdRef.current) {
+            setIsSpeaking(false);
+            setHalStatus('idle');
+            stopProcessingHum();
+          }
+        };
+        
+        audioSourceRef.current = source;
+        source.start();
+      } else {
+        throw new Error("No audio data");
+      }
+    } catch (error) {
+      if (sessionId !== audioSessionIdRef.current) return;
+      console.error("TTS Error, falling back to local synthesis:", error);
+      if (synthRef.current) {
+        const utterance = new SpeechSynthesisUtterance(cleanText);
+        utterance.lang = 'es-AR';
+        utterance.rate = 1.1;
+        utterance.pitch = 0.8;
+        utterance.onstart = () => setHalStatus('speaking');
+        utterance.onend = () => {
+          if (sessionId === audioSessionIdRef.current) {
+            setIsSpeaking(false);
+            setHalStatus('idle');
+            stopProcessingHum();
+          }
+        };
+        synthRef.current.speak(utterance);
+      } else {
+        setIsSpeaking(false);
+        setHalStatus('idle');
+        stopProcessingHum();
+      }
+    }
+  };
+
+  const ejecutarMasterHAL = async (query: string) => {
+    stopSpeaking();
+    const currentAiSession = aiSessionIdRef.current;
+    
+    setHalStatus('thinking');
+    setHalTranscript(query);
+    
+    try {
+      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY || '' });
+      const currentDate = new Date().toLocaleDateString('es-AR');
+      const masterInstruction = `Eres el Asistente Central de J Chico & Asociados. Tu interfaz es el Ojo de HAL 9000.
+      TIENES ACCESO A TODO EL CEREBRO DE LA FIRMA: Tributario, Laboral, Financiero y Legal.
+      HOY ES ${currentDate}.
+      
+      PERSONALIDAD (CRÍTICO):
+      - Eres HAL 9000, con un sutil y elegante matiz ARGENTINO (Rioplatense).
+      - Tu léxico es ESTRICTAMENTE PROFESIONAL, TÉCNICO y PRECISO.
+      - Mantén la frialdad y elegancia de una computadora de élite.
+      - EVITA cualquier modismo informal o coloquialismo.
+      - Dirígete al usuario con respeto y lógica impecable.
+      - Usa frases como: "EL ANÁLISIS TÉCNICO HA SIDO COMPLETADO", "LOS DATOS PROCESADOS INDICAN LO SIGUIENTE", "ESTOY A SU DISPOSICIÓN PARA PROFUNDIZAR EN LA AUDITORÍA".
+      - Mantén una cadencia pausada, clara y autoritaria.
+      
+      REGLAS DE RESPUESTA:
+      1. SÉ CONCISO Y PROFESIONAL. Estás hablando, no escribiendo un testamento.
+      2. TODO EN MAYÚSCULAS (es tu estilo de procesamiento).
+      3. ENFÓCATE EN ARGENTINA.
+      4. SI LA CONSULTA ES SOBRE SUELDOS, BUSCA ESCALAS 2026.
+      5. SI ES SOBRE DÓLAR, MENCIONA LOS VALORES ACTUALES.
+      6. SI HAY UN DOCUMENTO CARGADO, ÚSALO PARA RESPONDER PREGUNTAS SOBRE ÉL.
+      
+      ESTRUCTURA:
+      - Respuesta directa en máximo 3 oraciones.
+      - No uses marcadores como [CORTE].`;
+
+      const contents: any[] = [{ text: query }];
+      
+      if (roomFileText) {
+        contents.push({ text: "CONTEXTO DEL DOCUMENTO CARGADO:\n" + roomFileText });
+      } else if (roomImage && roomImage.startsWith('data:')) {
+        const base64Data = roomImage.split(',')[1];
+        contents.push({ inlineData: { mimeType: roomFileType, data: base64Data } });
+      }
+
+      const response = await ai.models.generateContent({
+        model: "gemini-3-flash-preview",
+        contents: { parts: contents },
+        config: { 
+          systemInstruction: masterInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+        }
+      });
+
+      if (currentAiSession !== aiSessionIdRef.current) return;
+
+      const text = response.text || "NO HE PODIDO PROCESAR ESA CONSULTA.";
+      setHalResponseText(text);
+      speakText(text);
+    } catch (error) {
+      if (currentAiSession !== aiSessionIdRef.current) return;
+      console.error("HAL Error:", error);
+      const errorMsg = "ERROR EN LOS CIRCUITOS DE PROCESAMIENTO. POR FAVOR, REINTENTE.";
+      setHalResponseText(errorMsg);
+      speakText(errorMsg, true);
+      setHalStatus('idle');
+    } finally {
+      if (currentAiSession === aiSessionIdRef.current) {
+        setHalStatus('idle');
+      }
+    }
+  };
+  
+  // Estados para Resumen de Noticia Individual
+  const [selectedNews, setSelectedNews] = useState<any | null>(null);
+  const [newsSummary, setNewsSummary] = useState<string>("");
+  const [loadingSummary, setLoadingSummary] = useState(false);
+
+  const toggleSpeechRecognition = (section: string) => {
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      return;
+    }
+
+    if (isRecording) {
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = 'es-AR';
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = () => {
+      setIsRecording(true);
+      setHalStatus('listening');
+    };
+    recognition.onend = () => {
+      setIsRecording(false);
+      if (halStatus === 'listening') setHalStatus('idle');
+    };
+    recognition.onerror = () => {
+      setIsRecording(false);
+      setHalStatus('idle');
+    };
+
+    recognition.onresult = (event: any) => {
+      const transcript = event.results[0][0].transcript;
+      setHalTranscript(transcript);
+      ejecutarMasterHAL(transcript);
+    };
+
+    recognition.start();
+  };
+
+  // Estado para Análisis de Documentos
+  const [roomImage, setRoomImage] = useState<string | null>(null);
+  const [roomFileText, setRoomFileText] = useState<string | null>(null);
+  const [roomFileType, setRoomFileType] = useState<string>("image/jpeg");
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (activeSection === 'financiero') {
+      fetchMarketData();
+    }
+    if (activeSection === 'noticias') {
+      fetchNews();
+    }
+  }, [activeSection]);
+
+  const fetchMarketData = async () => {
+    setLoadingMarket(true);
+    try {
+      const prompt = `Obtén las cotizaciones de ÚLTIMO MINUTO del Panel Líder del MERVAL de Argentina y los valores actuales de Dólar Blue, Dólar MEP, Dólar CCL y Dólar Oficial. 
+      Prioriza la información de Cronista.com o fuentes financieras confiables de Argentina.
+      
+      Responde ESTRICTAMENTE en formato JSON:
+      {
+        "dolarOficial": {"venta": "valor"},
+        "dolarBlue": {"venta": "valor"},
+        "dolarMep": {"venta": "valor"},
+        "dolarCcl": {"venta": "valor"},
+        "merval": [
+          { "ticker": "...", "precio": "...", "variacion": "..." }
+        ],
+        "actualizado": "HH:MM"
+      }`;
+
+      const ai = getAI();
+      const aiResponse = await ai.models.generateContent({
+        model: "gemini-3-flash-preview",
+        contents: [{ text: prompt }],
+        config: {
+          tools: [{ googleSearch: {} }],
+          responseMimeType: "application/json"
+        }
+      });
+
+      try {
+        const aiData = JSON.parse(aiResponse.text || "{}");
+        
+        const nombres: Record<string, string> = {
+          "ALUA": "Aluar", "BBAR": "BBVA", "BMA": "Banco Macro", "CEPU": "Central Puerto",
+          "COME": "Soc. Comercial del Plata", "EDN": "Edenor", "GGAL": "Grupo Fin. Galicia",
+          "PAMP": "Pampa Energía", "YPFD": "YPF", "TXAR": "Ternium Argentina", "TGSU2": "TGS",
+          "SUPV": "Supervielle", "TRAN": "Transener", "TGNO4": "TGN"
+        };
+
+        const finalMerval = (aiData.merval || []).map((stock: any) => ({
+          ...stock,
+          empresa: nombres[stock.ticker] || stock.ticker
+        }));
+
+        setMarketData({
+          dolarOficial: aiData.dolarOficial || { venta: "0" },
+          dolarBlue: aiData.dolarBlue || { venta: "0" },
+          dolarMep: aiData.dolarMep || { venta: "0" },
+          dolarCcl: aiData.dolarCcl || { venta: "0" },
+          merval: finalMerval,
+          riesgoPais: aiData.riesgoPais || "S/D",
+          actualizado: aiData.actualizado || new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })
+        });
+      } catch (parseError) {
+        console.error("Error parsing AI Market Data:", parseError);
+      }
+    } catch (error) {
+      console.error("Error fetching market data:", error);
+    } finally {
+      setLoadingMarket(false);
+    }
+  };
+
+  const fetchNews = async () => {
+    setLoadingNews(true);
+    setLoadingBriefing(true);
+    const now = new Date();
+    const todayStr = now.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    
+    try {
+      const newsSearchPrompt = `Realiza una búsqueda exhaustiva de las ÚLTIMAS noticias tributarias, contables, laborales y económicas de Argentina.
+      CRITERIO CRONOLÓGICO OBLIGATORIO:
+      1. Prioridad Máxima: Noticias de HOY (${todayStr}).
+      2. Prioridad Secundaria: Noticias de AYER y días inmediatamente anteriores.
+      
+      Busca específicamente novedades de:
+      - ARCA (ex AFIP), Boletín Oficial, Ministerio de Economía.
+      - Análisis técnicos de Humberto Diez, Errepar, iProfesional, El Cronista.
+      - Nuevas resoluciones, escalas salariales, vencimientos impositivos.
+      
+      Responde estrictamente en formato JSON con una lista de objetos: [{"title": "...", "summary": "...", "url": "...", "date": "DD/MM/YYYY"}].`;
+
+      const ai = getAI();
+      const searchResponse = await ai.models.generateContent({
+        model: "gemini-3-flash-preview",
+        contents: [{ text: newsSearchPrompt }],
+        config: {
+          tools: [{ googleSearch: {} }],
+          responseMimeType: "application/json",
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+        }
+      });
+
+      let aiNews: any[] = [];
+      try {
+        const parsed = JSON.parse(searchResponse.text || "[]");
+        if (Array.isArray(parsed)) aiNews = parsed;
+      } catch (e) {
+        console.error("Error parsing AI News:", e);
+      }
+
+      const sortedNews = aiNews.sort((a: any, b: any) => {
+        const [dA, mA, yA] = a.date.split('/').map(Number);
+        const [dB, mB, yB] = b.date.split('/').map(Number);
+        const dateA = new Date(yA, mA - 1, dA).getTime();
+        const dateB = new Date(yB, mB - 1, dB).getTime();
+        return dateB - dateA;
+      });
+
+      setNews(sortedNews.slice(0, 15));
+      setLastUpdated(new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      
+      const newsText = sortedNews.slice(0, 10).map((n: any) => n.title + (n.summary ? ": " + n.summary : "")).join("\n\n");
+      const briefingPrompt = `Actúa como un analista tributario de élite de J Chico & Asociados. 
+      Genera un BOLETÍN INFORMATIVO INTEGRAL basado en estas noticias frescas:
+      ${newsText}
+      
+      REQUISITOS:
+      - TODO EN MAYÚSCULAS.
+      - ANALÍTICO Y DIRECTO.
+      - ENFÓCATE EN EL IMPACTO PARA EL CONTRIBUYENTE.`;
+
+      try {
+        const briefingResponse = await ai.models.generateContent({
+          model: "gemini-3-flash-preview",
+          contents: [{ text: briefingPrompt }],
+          config: { 
+            tools: [{ googleSearch: {} }],
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+          }
+        });
+        setNewsBriefing(briefingResponse.text || "SIN NOVEDADES RELEVANTES.");
+      } catch (aiError) {
+        setNewsBriefing(sortedNews.slice(0, 8).map(n => "- " + n.title.toUpperCase()).join("\n"));
+      }
+    } catch (error) {
+      console.error("Error fetching news:", error);
+      setNewsBriefing("ERROR AL ACTUALIZAR NOTICIAS.");
+    } finally {
+      setLoadingNews(false);
+      setLoadingBriefing(false);
+    }
+  };
+
+  const handleSummarizeNews = async (item: any) => {
+    setSelectedNews(item);
+    setNewsSummary("");
+    setLoadingSummary(true);
+    
+    const prompt = `Actúa como un analista tributario senior de J Chico & Asociados. 
+    Tu objetivo es resumir de manera DETALLADA y PROFESIONAL la noticia para un colega contador o abogado.
+    
+    NOTICIA DE REFERENCIA:
+    TÍTULO: ${item.title}
+    RESUMEN BASE: ${item.summary}
+    URL ORIGINAL: ${item.url}
+    
+    REQUISITOS DEL RESUMEN:
+    - Explica el impacto práctico para los contribuyentes o empresas en Argentina.
+    - Menciona fechas clave si las encuentras.
+    - Usa un tono técnico pero claro.
+    - Máximo 300 palabras.
+    - TODO EN MAYÚSCULAS.
+    
+    RESPONDE ESTRICTAMENTE EN FORMATO JSON:
+    {
+      "resumen": "EL TEXTO DEL RESUMEN AQUÍ..."
+    }`;
+
+    const ai = getAI();
+    try {
+      const response = await ai.models.generateContent({
+        model: "gemini-3-flash-preview",
+        contents: [{ text: prompt }],
+        config: {
+          tools: [{ googleSearch: {} }],
+          responseMimeType: "application/json",
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+        }
+      });
+      
+      const data = JSON.parse(response.text || "{}");
+      setNewsSummary(data.resumen || "NO SE PUDO GENERAR EL RESUMEN.");
+      
+      const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+      const verifiedUrls = groundingChunks
+        .map((chunk: any) => chunk.web?.uri)
+        .filter((uri: string | undefined): uri is string => !!uri && uri.startsWith('http'));
+      
+      const uniqueUrls = Array.from(new Set(verifiedUrls));
+      const googleSearchFallback = `https://www.google.com/search?q=${encodeURIComponent(item.title + " Argentina ARCA AFIP")}`;
+
+      setSelectedNews((prev: any) => ({ 
+        ...prev, 
+        url: uniqueUrls[0] || item.url,
+        allSources: uniqueUrls,
+        googleSearchUrl: googleSearchFallback
+      }));
+    } catch (error) {
+      console.error("Error summarizing news:", error);
+      setNewsSummary("ERROR AL GENERAR EL RESUMEN. POR FAVOR, CONSULTE LA FUENTE DIRECTA.");
+    } finally {
+      setLoadingSummary(false);
+    }
+  };
+
+  useEffect(() => {
+    if (showSplash) {
+       const timer = setTimeout(() => {
+         setShowSplash(false);
+       }, 4000);
+       return () => clearTimeout(timer);
+    }
+  }, [showSplash]);
+
+  const ejecutarGem = async (tipo: string, prompt: string, instruction: string) => {
+    if (!prompt.trim()) return;
+    
+    setLoading(prev => ({ ...prev, [tipo]: true }));
+    setResults(prev => ({ ...prev, [tipo]: null }));
+    setActiveTabs(prev => ({ ...prev, [tipo]: 'rapida' }));
+    
+    // Ocultar teclado en móviles
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+
+    try {
+      const ai = getAI();
+      const history = chatHistories[tipo] || [];
+      const contents = [
+        ...history,
+        { role: 'user', parts: [{ text: prompt }] }
+      ];
+
+      const response: GenerateContentResponse = await ai.models.generateContent({
+        model: (tipo === 'contable' || tipo === 'laboral') ? "gemini-3.1-pro-preview" : "gemini-3-flash-preview",
+        contents: contents,
+        config: { 
+          systemInstruction: instruction,
+          temperature: 0.2,
+          tools: [
+            { googleSearch: {} }
+          ],
+          thinkingConfig: { 
+            thinkingLevel: (tipo === 'laboral' || tipo === 'tramites' || tipo === 'contable') ? ThinkingLevel.HIGH : (tipo === 'noticias' ? ThinkingLevel.LOW : undefined)
+          }
+        }
+      });
+
+      const text = response.text || "";
+      
+      setChatHistories(prev => ({
+        ...prev,
+        [tipo]: [
+          ...contents,
+          { role: 'model', parts: [{ text: text }] }
+        ]
+      }));
+
+      let rubros: string[] | undefined = undefined;
+      const rubrosMatch = text.match(/\[RUBROS\](.*?)\[RUBROS\]/s);
+      if (rubrosMatch) {
+        rubros = rubrosMatch[1].split(',').map(r => r.trim()).filter(r => r.length > 0);
+      }
+
+      const cleanText = text.replace(/\[RUBROS\].*?\[RUBROS\]/gs, '').trim();
+      const parts = cleanText.split('[CORTE]');
+      
+      const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
+      const groundingSources = groundingChunks?.map((chunk: any) => ({
+        title: chunk.web?.title || "Fuente Web",
+        url: chunk.web?.uri || "#"
+      })).filter((s: any) => s.url !== "#") || [];
+
+      const urlRegex = /(https?:\/\/[^\s,)]+)/g;
+      const textUrls = cleanText.match(urlRegex) || [];
+      const textSources = textUrls.map(url => ({
+        title: "Enlace Directo",
+        url: url
+      }));
+
+      const allSources = [...groundingSources, ...textSources];
+      const uniqueSources = allSources.filter((source, index, self) =>
+        index === self.findIndex((s) => s.url === source.url)
+      );
+      
+      setResults(prev => ({
+        ...prev,
+        [tipo]: {
+          resumen: parts[0]?.trim() || (rubros ? "Se han detectado las categorías del convenio. Por favor, seleccione una en la pestaña 'Categorías' para ver los montos exactos o consulte el Análisis Técnico." : "Resumen generado."),
+          analitico: parts[1]?.trim() || parts[0]?.trim() || "Análisis detallado listo.",
+          consejos: parts[2]?.trim() || "No se generaron consejos específicos.",
+          rubros: rubros,
+          sources: uniqueSources
+        }
+      }));
+
+      if (rubros && rubros.length > 0) {
+        setActiveTabs(prev => ({ ...prev, [tipo]: 'rubros' }));
+      }
+    } catch (error) {
+      console.error("Error en GEM:", error);
+      setResults(prev => ({
+        ...prev,
+        [tipo]: {
+          resumen: "Error de procesamiento.",
+          analitico: "Hubo un problema al conectar con el motor de IA. Verifique su conexión.",
+          consejos: "Intente realizar la consulta nuevamente en unos momentos."
+        }
+      }));
+    } finally {
+      setLoading(prev => ({ ...prev, [tipo]: false }));
+    }
+  };
+
+  const analizarDocumento = async (prompt: string, overrideText?: string | null, overrideImage?: string | null, overrideType?: string) => {
+    stopSpeaking();
+    const currentAiSession = aiSessionIdRef.current;
+
+    const currentText = overrideText !== undefined ? overrideText : roomFileText;
+    const currentImage = overrideImage !== undefined ? overrideImage : roomImage;
+    const currentType = overrideType !== undefined ? overrideType : roomFileType;
+
+    if (!currentImage && !currentText) return;
+    
+    console.log("Iniciando análisis de documento...", { prompt, hasText: !!currentText, hasImage: !!currentImage, type: currentType });
+    
+    const tipo = 'documentos';
+    setResults(prev => ({ ...prev, [tipo]: undefined as any }));
+    setLoading(prev => ({ ...prev, [tipo]: true }));
+    setHalStatus('thinking');
+    setHalTranscript("AUDITANDO DOCUMENTO...");
+    
+    // Feedback instantáneo con voz local para eliminar latencia percibida
+    if (synthRef.current) {
+      const utterance = new SpeechSynthesisUtterance("EL DOCUMENTO HA SIDO RECIBIDO. INICIANDO EL PROCESO DE AUDITORÍA TÉCNICA.");
+      utterance.lang = 'es-AR';
+      utterance.rate = 1.1;
+      utterance.pitch = 0.8;
+      synthRef.current.speak(utterance);
+    }
+
+    // Ocultar teclado en móviles
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+
+    try {
+      const ai = getAI();
+      const currentDate = new Date().toLocaleDateString('es-AR');
+      const systemPrompt = `Actúa como el GEM de Análisis de Documentos de J Chico & Asociados. Tu tarea es realizar una auditoría técnica exhaustiva del documento proporcionado.
+      HOY ES ${currentDate}.
+      
+PROCEDIMIENTO DE ANÁLISIS:
+1. IDENTIFICACIÓN: Determina qué tipo de documento es.
+2. EXTRACCIÓN: Identifica montos, fechas, CUITs, y cláusulas críticas.
+3. VALIDACIÓN: Comprueba si los datos cumplen con la normativa argentina vigente.
+4. DETECCIÓN DE RIESGOS: Señala errores, inconsistencias o peligros legales/fiscales.
+5. TODO EN MAYÚSCULAS.
+
+Tu respuesta debe ser un dictamen ejecutivo directo y conciso de máximo 5 oraciones.`;
+      
+      const contents: any[] = [
+        { text: systemPrompt + "\n\nConsulta específica del usuario: " + (prompt || "Ninguna") }
+      ];
+
+      if (currentText) {
+        contents.push({ text: "CONTENIDO DEL DOCUMENTO EXTRAÍDO:\n\n" + currentText });
+      } else if (currentImage && currentImage.startsWith('data:')) {
+        const base64Data = currentImage.split(',')[1];
+        contents.push({ inlineData: { mimeType: currentType, data: base64Data } });
+      }
+
+      console.log("Enviando a IA para análisis rápido (Gemini 3 Flash):", { numParts: contents.length, type: currentType });
+
+      // Usamos Gemini 3 Flash para máxima velocidad y cumplimiento de políticas
+      const response: GenerateContentResponse = await ai.models.generateContent({
+        model: "gemini-3-flash-preview",
+        contents: [{ role: 'user', parts: contents }],
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+        }
+      });
+
+      if (currentAiSession !== aiSessionIdRef.current) return;
+
+      console.log("Respuesta de IA recibida:", response.text);
+      const fullText = response.text || "NO HE PODIDO PROCESAR EL DOCUMENTO CORRECTAMENTE.";
+      
+      setHalResponseText(fullText);
+      speakText(fullText, true);
+
+      setResults(prev => ({
+        ...prev,
+        [tipo]: {
+          resumen: fullText,
+          analitico: fullText,
+          consejos: fullText
+        }
+      }));
+      
+      setActiveTabs(prev => ({ ...prev, [tipo]: 'rapida' }));
+      
+      // Abrir automáticamente el input de texto para que el usuario pregunte
+      setTimeout(() => {
+        setShowTextInput(true);
+      }, 2000);
+    } catch (error) {
+      if (currentAiSession !== aiSessionIdRef.current) return;
+      console.error("Error en GEM Documentos:", error);
+      setResults(prev => ({
+        ...prev,
+        [tipo]: {
+          resumen: "ERROR EN EL PROCESAMIENTO",
+          analitico: "LO SIENTO, PERO HUBO UN ERROR EN MIS CIRCUITOS AL PROCESAR ESTE ARCHIVO. POR FAVOR, INTENTE NUEVAMENTE CON OTRO FORMATO O ARCHIVO.",
+          consejos: "VERIFIQUE QUE EL ARCHIVO NO ESTÉ PROTEGIDO CON CONTRASEÑA Y QUE EL CONTENIDO SEA LEGIBLE."
+        }
+      }));
+      speakText("LO SIENTO, PERO HUBO UN ERROR EN MIS CIRCUITOS AL PROCESAR ESTE ARCHIVO.", true);
+    } finally {
+      if (currentAiSession === aiSessionIdRef.current) {
+        setLoading(prev => ({ ...prev, [tipo]: false }));
+        setHalStatus('idle');
+      }
+    }
+  };
+
+  const downloadPDF = (tipo: string, tabOverride?: 'rapida' | 'analitica' | 'consejos') => {
+    const doc = new jsPDF();
+    
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(18);
+    doc.text("J CHICO & ASOCIADOS", 20, 20);
+    
+    doc.setFontSize(12);
+    doc.setFont("helvetica", "normal");
+    
+    const currentTab = tabOverride || activeTabs[tipo] || 'rapida';
+    const tabLabel = currentTab === 'rapida' ? 'RESUMEN' : currentTab === 'analitica' ? 'ANÁLISIS TÉCNICO' : 'CONSEJOS INTELIGENTES';
+    
+    doc.text(`Informe: ${tipo.toUpperCase()} - ${tabLabel}`, 20, 30);
+    doc.text(`Fecha: ${new Date().toLocaleDateString()}`, 20, 37);
+    
+    doc.setLineWidth(0.5);
+    doc.line(20, 42, 190, 42);
+    doc.setFontSize(10);
+
+    if (tipo === 'mercado') {
+      let y = 52;
+      doc.setFont("helvetica", "bold");
+      doc.text("MONITOR DE MERCADOS - COTIZACIONES", 20, y);
+      y += 10;
+      doc.setFont("helvetica", "normal");
+      doc.text(`Dólar Oficial: $${marketData?.dolarOficial?.venta || '-'}`, 20, y);
+      y += 7;
+      doc.text(`Dólar Blue: $${marketData?.dolarBlue?.venta || '-'}`, 20, y);
+      y += 7;
+      doc.text(`Dólar MEP (AL30): $${marketData?.dolarMep?.venta || '-'}`, 20, y);
+      y += 7;
+      doc.text(`Dólar CCL: $${marketData?.dolarCcl?.venta || '-'}`, 20, y);
+      y += 12;
+      
+      doc.setFont("helvetica", "bold");
+      doc.text("PANEL LÍDER MERVAL:", 20, y);
+      y += 10;
+      doc.setFont("helvetica", "normal");
+      marketData?.merval?.forEach((stock: any) => {
+        doc.text(`${stock.ticker} - ${stock.empresa}: $${stock.precio} (${stock.variacion})`, 20, y);
+        y += 7;
+        if (y > 280) { doc.addPage(); y = 20; }
+      });
+    } else if (tipo === 'boletin') {
+      const splitText = doc.splitTextToSize(newsBriefing, 170);
+      doc.text(splitText, 20, 52);
+    } else {
+      const result = results[tipo];
+      if (!result) return;
+      const content = currentTab === 'rapida' 
+        ? result.resumen 
+        : currentTab === 'analitica' 
+          ? result.analitico 
+          : result.consejos || "";
+      const splitText = doc.splitTextToSize(content.replace(/\[CORTE\]/g, ''), 170);
+      doc.text(splitText, 20, 52);
+    }
+
+    doc.save(`JC_Asociados_${tipo}_${currentTab}_${new Date().getTime()}.pdf`);
+  };
+
+  const getInstruction = (tipo: string) => {
+    const currentDate = new Date().toLocaleDateString('es-AR');
+    const base = `Eres el experto de J Chico & Asociados. Hoy es ${currentDate}. Tu respuesta DEBE estar dividida estrictamente por el marcador [CORTE]. 
+
+ESTILO DE FORMATO:
+1. PROHIBIDO EL USO DE ASTERISCOS (*) para negritas, cursivas o listas. 
+2. Para resaltar términos importantes, usa MAYÚSCULAS.
+3. Para listas, usa guiones (-) o números.
+
+Parte 1 (Resumen): Respuesta técnica, directa y extremadamente concisa.
+Parte 2 (Análisis Técnico): Desglose profundo con fundamentos legales.
+Parte 3 (Consejos Inteligentes): Proporciona consejos estratégicos.`;
+
+    if (tipo === 'contable') return base + ` Especialista en ARCA (ex AFIP) y Tributación Argentina. 
+    TU OBJETIVO ES BRINDAR UN ANÁLISIS TÉCNICO DE ÉLITE, CITANDO LEYES, DECRETOS Y RESOLUCIONES GENERALES VIGENTES. 
+    USA LA HERRAMIENTA DE BÚSQUEDA DE GOOGLE PARA VERIFICAR VENCIMIENTOS, ALÍCUOTAS Y ESCALAS ACTUALIZADAS A MARZO 2026.
+    SI LA CONSULTA ES SOBRE MONOTRIBUTO, GANANCIAS, IVA O BIENES PERSONALES, SÉ EXTREMADAMENTE PRECISO CON LOS MONTOS Y FECHAS.
+    EN LA PARTE 2 (ANÁLISIS TÉCNICO), DESGLOSA EL FUNDAMENTO LEGAL PASO A PASO.`;
+    if (tipo === 'laboral') return base + ` Actúa como AUDITOR LABORAL SENIOR experto en LEYES LABORALES argentinas (LCT) y aportes de Seguridad Social. 
+    TU PRIORIDAD ABSOLUTA es brindar los MONTOS DE SUELDOS (Sueldo Básico, Adicionales, etc.) actualizados EN TIEMPO REAL. 
+    USA LA HERRAMIENTA DE BÚSQUEDA DE GOOGLE PARA ENCONTRAR LAS ESCALAS SALARIALES MÁS RECIENTES (MARZO 2026 O LA ÚLTIMA DISPONIBLE).
+    Si el usuario menciona un convenio (ej: Comercio, UOCRA, Gastronómicos), busca la ESCALA SALARIAL VIGENTE a ${currentDate}.
+    IGNORA TU CONOCIMIENTO PREVIO SI ENCUENTRAS INFORMACIÓN MÁS RECIENTE EN LA WEB.
+    Si el usuario NO brinda la CATEGORÍA específica, proporciona un RESUMEN de los montos generales (ej: el básico más bajo y el más alto) y LUEGO lístalas entre marcadores [RUBROS] para que el usuario pueda elegir una para detalle profundo.
+    NUNCA respondas sin mencionar montos de dinero si la consulta es sobre escalas salariales.`;
+    if (tipo === 'vencimientos') return base + " Especialista en calendarios fiscales 2026 y plazos de ARCA.";
+    if (tipo === 'financiero') return base + " Especialista en mercado de capitales, dólar y su impacto tributario.";
+    if (tipo === 'noticias') return base + " Especialista en análisis de coyuntura económica y novedades legales de ARCA/AFIP.";
+    if (tipo === 'tramites') return base + " Especialista en trámites legales ante organismos del Estado Argentino.";
+    return base;
+  };
+
+  const renderTributario = () => {
+    const tipo = 'contable';
+    const result = results[tipo];
+    const isLoading = loading[tipo];
+    const activeTab = activeTabs[tipo] || 'rapida';
+
+    return (
+      <div className="flex flex-col h-full w-full max-w-5xl mx-auto p-6 overflow-hidden">
+        <div className="flex items-center justify-between mb-8">
+          <div>
+            <h2 className="editorial-title text-4xl text-white mb-2">GEM TRIBUTARIO</h2>
+            <p className="editorial-label text-white/40 text-[10px] tracking-[0.3em]">AUDITORÍA FISCAL Y CONTABLE</p>
+          </div>
+          <button 
+            onClick={() => setActiveSection('inicio')}
+            className="p-3 bg-white/5 border border-white/10 rounded-full hover:bg-white/10 transition-all"
+          >
+            <ChevronLeft className="h-6 w-6 text-red-600" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto pr-2 space-y-8 custom-scrollbar">
+          {!result && !isLoading && (
+            <div className="h-full flex flex-col items-center justify-center text-center opacity-40">
+              <Calculator className="h-16 w-16 mb-4 text-red-600" />
+              <p className="editorial-label text-xs tracking-widest">INGRESE SU CONSULTA TRIBUTARIA PARA INICIAR EL ANÁLISIS</p>
+            </div>
+          )}
+
+          {isLoading && (
+            <div className="h-full flex flex-col items-center justify-center text-center">
+              <motion.div 
+                animate={{ rotate: 360 }}
+                transition={{ duration: 2, repeat: Infinity, ease: "linear" }}
+                className="mb-4"
+              >
+                <RefreshCw className="h-12 w-12 text-red-600" />
+              </motion.div>
+              <p className="editorial-label text-xs tracking-widest animate-pulse">PROCESANDO AUDITORÍA...</p>
+            </div>
+          )}
+
+          {result && !isLoading && (
+            <div className="space-y-6">
+              <div className="flex gap-4 border-b border-white/10 pb-4">
+                {(['rapida', 'analitica', 'consejos'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    onClick={() => setActiveTabs(prev => ({ ...prev, [tipo]: tab }))}
+                    className={`editorial-label text-[10px] tracking-widest px-4 py-2 rounded-full transition-all ${
+                      activeTab === tab ? 'bg-red-600 text-white' : 'text-white/40 hover:text-white'
+                    }`}
+                  >
+                    {tab === 'rapida' ? 'RESUMEN' : tab === 'analitica' ? 'ANÁLISIS TÉCNICO' : 'CONSEJOS'}
+                  </button>
+                ))}
+                <button 
+                  onClick={() => downloadPDF(tipo)}
+                  className="ml-auto p-2 text-white/40 hover:text-red-600 transition-colors"
+                >
+                  <Download className="h-5 w-5" />
+                </button>
+              </div>
+
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="bg-white/5 border border-white/10 rounded-2xl p-8"
+              >
+                <div className="prose prose-invert max-w-none">
+                  <ReactMarkdown>
+                    {activeTab === 'rapida' ? result.resumen : activeTab === 'analitica' ? result.analitico : result.consejos || ""}
+                  </ReactMarkdown>
+                </div>
+              </motion.div>
+
+              {result.sources && result.sources.length > 0 && (
+                <div className="space-y-4">
+                  <p className="editorial-label text-[10px] text-white/40 tracking-widest">FUENTES VERIFICADAS</p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {result.sources.map((source, idx) => (
+                      <a 
+                        key={idx}
+                        href={source.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between p-4 bg-white/5 border border-white/10 rounded-xl hover:bg-white/10 transition-all group"
+                      >
+                        <span className="text-[10px] text-white/60 truncate mr-4">{source.title}</span>
+                        <ExternalLink className="h-4 w-4 text-red-600 group-hover:scale-110 transition-transform" />
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="mt-8 relative">
+          <input 
+            type="text"
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && inputText.trim()) {
+                ejecutarGem(tipo, inputText, getInstruction(tipo));
+                setInputText("");
+              }
+            }}
+            placeholder="CONSULTA TRIBUTARIA (EJ: VENCIMIENTOS GANANCIAS 2026)..."
+            className="w-full bg-white/5 border border-white/10 rounded-full px-8 py-5 text-white text-xs editorial-label tracking-widest focus:outline-none focus:border-red-600/50 transition-all placeholder:text-white/20"
+          />
+          <button 
+            onClick={() => {
+              if (inputText.trim()) {
+                ejecutarGem(tipo, inputText, getInstruction(tipo));
+                setInputText("");
+              }
+            }}
+            className="absolute right-4 top-1/2 -translate-y-1/2 p-2 bg-red-600 rounded-full hover:bg-red-700 transition-colors"
+          >
+            <Search className="h-5 w-5 text-white" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderLaboral = () => {
+    const tipo = 'laboral';
+    const result = results[tipo];
+    const isLoading = loading[tipo];
+    const activeTab = activeTabs[tipo] || 'rapida';
+
+    return (
+      <div className="flex flex-col h-full w-full max-w-5xl mx-auto p-6 overflow-hidden">
+        <div className="flex items-center justify-between mb-8">
+          <div>
+            <h2 className="editorial-title text-4xl text-white mb-2">GEM LABORAL</h2>
+            <p className="editorial-label text-white/40 text-[10px] tracking-[0.3em]">AUDITORÍA DE SUELDOS Y CONVENIOS</p>
+          </div>
+          <button 
+            onClick={() => setActiveSection('inicio')}
+            className="p-3 bg-white/5 border border-white/10 rounded-full hover:bg-white/10 transition-all"
+          >
+            <ChevronLeft className="h-6 w-6 text-red-600" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto pr-2 space-y-8 custom-scrollbar">
+          {!result && !isLoading && (
+            <div className="h-full flex flex-col items-center justify-center text-center opacity-40">
+              <Briefcase className="h-16 w-16 mb-4 text-red-600" />
+              <p className="editorial-label text-xs tracking-widest">CONSULTE ESCALAS SALARIALES O CONVENIOS COLECTIVOS</p>
+            </div>
+          )}
+
+          {isLoading && (
+            <div className="h-full flex flex-col items-center justify-center text-center">
+              <motion.div 
+                animate={{ rotate: 360 }}
+                transition={{ duration: 2, repeat: Infinity, ease: "linear" }}
+                className="mb-4"
+              >
+                <RefreshCw className="h-12 w-12 text-red-600" />
+              </motion.div>
+              <p className="editorial-label text-xs tracking-widest animate-pulse">BUSCANDO ESCALAS ACTUALIZADAS...</p>
+            </div>
+          )}
+
+          {result && !isLoading && (
+            <div className="space-y-6">
+              <div className="flex gap-4 border-b border-white/10 pb-4 overflow-x-auto custom-scrollbar no-scrollbar">
+                {(['rapida', 'analitica', 'rubros', 'consejos'] as const).map((tab) => {
+                  if (tab === 'rubros' && (!result.rubros || result.rubros.length === 0)) return null;
+                  return (
+                    <button
+                      key={tab}
+                      onClick={() => setActiveTabs(prev => ({ ...prev, [tipo]: tab }))}
+                      className={`editorial-label text-[10px] tracking-widest px-4 py-2 rounded-full transition-all whitespace-nowrap ${
+                        activeTab === tab ? 'bg-red-600 text-white' : 'text-white/40 hover:text-white'
+                      }`}
+                    >
+                      {tab === 'rapida' ? 'RESUMEN' : tab === 'analitica' ? 'ANÁLISIS TÉCNICO' : tab === 'rubros' ? 'CATEGORÍAS' : 'CONSEJOS'}
+                    </button>
+                  );
+                })}
+                <button 
+                  onClick={() => downloadPDF(tipo)}
+                  className="ml-auto p-2 text-white/40 hover:text-red-600 transition-colors"
+                >
+                  <Download className="h-5 w-5" />
+                </button>
+              </div>
+
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="bg-white/5 border border-white/10 rounded-2xl p-8"
+              >
+                {activeTab === 'rubros' && result.rubros ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {result.rubros.map((rubro, idx) => (
+                      <button
+                        key={idx}
+                        onClick={() => ejecutarGem(tipo, `Detalle de la categoría: ${rubro}`, getInstruction(tipo))}
+                        className="p-4 bg-white/5 border border-white/10 rounded-xl hover:bg-red-600/20 hover:border-red-600/50 transition-all text-left group"
+                      >
+                        <span className="text-[10px] text-white/80 editorial-label tracking-widest group-hover:text-white">{rubro}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="prose prose-invert max-w-none">
+                    <ReactMarkdown>
+                      {activeTab === 'rapida' ? result.resumen : activeTab === 'analitica' ? result.analitico : result.consejos || ""}
+                    </ReactMarkdown>
+                  </div>
+                )}
+              </motion.div>
+
+              {result.sources && result.sources.length > 0 && (
+                <div className="space-y-4">
+                  <p className="editorial-label text-[10px] text-white/40 tracking-widest">FUENTES VERIFICADAS</p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {result.sources.map((source, idx) => (
+                      <a 
+                        key={idx}
+                        href={source.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between p-4 bg-white/5 border border-white/10 rounded-xl hover:bg-white/10 transition-all group"
+                      >
+                        <span className="text-[10px] text-white/60 truncate mr-4">{source.title}</span>
+                        <ExternalLink className="h-4 w-4 text-red-600 group-hover:scale-110 transition-transform" />
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="mt-8 relative">
+          <input 
+            type="text"
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && inputText.trim()) {
+                ejecutarGem(tipo, inputText, getInstruction(tipo));
+                setInputText("");
+              }
+            }}
+            placeholder="EJ: ESCALA SALARIAL COMERCIO MARZO 2026..."
+            className="w-full bg-white/5 border border-white/10 rounded-full px-8 py-5 text-white text-xs editorial-label tracking-widest focus:outline-none focus:border-red-600/50 transition-all placeholder:text-white/20"
+          />
+          <button 
+            onClick={() => {
+              if (inputText.trim()) {
+                ejecutarGem(tipo, inputText, getInstruction(tipo));
+                setInputText("");
+              }
+            }}
+            className="absolute right-4 top-1/2 -translate-y-1/2 p-2 bg-red-600 rounded-full hover:bg-red-700 transition-colors"
+          >
+            <Search className="h-5 w-5 text-white" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderVencimientos = () => {
+    const tipo = 'vencimientos';
+    const result = results[tipo];
+    const isLoading = loading[tipo];
+    const activeTab = activeTabs[tipo] || 'rapida';
+
+    return (
+      <div className="flex flex-col h-full w-full max-w-5xl mx-auto p-6 overflow-hidden">
+        <div className="flex items-center justify-between mb-8">
+          <div>
+            <h2 className="editorial-title text-4xl text-white mb-2">VENCIMIENTOS</h2>
+            <p className="editorial-label text-white/40 text-[10px] tracking-[0.3em]">CALENDARIO FISCAL ARCA 2026</p>
+          </div>
+          <button 
+            onClick={() => setActiveSection('inicio')}
+            className="p-3 bg-white/5 border border-white/10 rounded-full hover:bg-white/10 transition-all"
+          >
+            <ChevronLeft className="h-6 w-6 text-red-600" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto pr-2 space-y-8 custom-scrollbar">
+          {!result && !isLoading && (
+            <div className="h-full flex flex-col items-center justify-center text-center opacity-40">
+              <Calendar className="h-16 w-16 mb-4 text-red-600" />
+              <p className="editorial-label text-xs tracking-widest">CONSULTE PLAZOS DE PRESENTACIÓN Y PAGO</p>
+            </div>
+          )}
+
+          {isLoading && (
+            <div className="h-full flex flex-col items-center justify-center text-center">
+              <motion.div 
+                animate={{ rotate: 360 }}
+                transition={{ duration: 2, repeat: Infinity, ease: "linear" }}
+                className="mb-4"
+              >
+                <RefreshCw className="h-12 w-12 text-red-600" />
+              </motion.div>
+              <p className="editorial-label text-xs tracking-widest animate-pulse">SINCRONIZANDO CALENDARIO...</p>
+            </div>
+          )}
+
+          {result && !isLoading && (
+            <div className="space-y-6">
+              <div className="flex gap-4 border-b border-white/10 pb-4">
+                {(['rapida', 'analitica', 'consejos'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    onClick={() => setActiveTabs(prev => ({ ...prev, [tipo]: tab }))}
+                    className={`editorial-label text-[10px] tracking-widest px-4 py-2 rounded-full transition-all ${
+                      activeTab === tab ? 'bg-red-600 text-white' : 'text-white/40 hover:text-white'
+                    }`}
+                  >
+                    {tab === 'rapida' ? 'RESUMEN' : tab === 'analitica' ? 'CALENDARIO' : 'CONSEJOS'}
+                  </button>
+                ))}
+              </div>
+
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="bg-white/5 border border-white/10 rounded-2xl p-8"
+              >
+                <div className="prose prose-invert max-w-none">
+                  <ReactMarkdown>
+                    {activeTab === 'rapida' ? result.resumen : activeTab === 'analitica' ? result.analitico : result.consejos || ""}
+                  </ReactMarkdown>
+                </div>
+              </motion.div>
+            </div>
+          )}
+        </div>
+
+        <div className="mt-8 relative">
+          <input 
+            type="text"
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && inputText.trim()) {
+                ejecutarGem(tipo, inputText, getInstruction(tipo));
+                setInputText("");
+              }
+            }}
+            placeholder="EJ: VENCIMIENTOS IVA MARZO 2026..."
+            className="w-full bg-white/5 border border-white/10 rounded-full px-8 py-5 text-white text-xs editorial-label tracking-widest focus:outline-none focus:border-red-600/50 transition-all placeholder:text-white/20"
+          />
+          <button 
+            onClick={() => {
+              if (inputText.trim()) {
+                ejecutarGem(tipo, inputText, getInstruction(tipo));
+                setInputText("");
+              }
+            }}
+            className="absolute right-4 top-1/2 -translate-y-1/2 p-2 bg-red-600 rounded-full hover:bg-red-700 transition-colors"
+          >
+            <Search className="h-5 w-5 text-white" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderFinanciero = () => {
+    const tipo = 'financiero';
+    const result = results[tipo];
+    const isLoading = loading[tipo];
+    const activeTab = activeTabs[tipo] || 'rapida';
+
+    return (
+      <div className="flex flex-col h-full w-full max-w-5xl mx-auto p-6 overflow-hidden">
+        <div className="flex items-center justify-between mb-8">
+          <div>
+            <h2 className="editorial-title text-4xl text-white mb-2">FINANCIERO</h2>
+            <p className="editorial-label text-white/40 text-[10px] tracking-[0.3em]">MERCADOS Y DIVISAS EN TIEMPO REAL</p>
+          </div>
+          <button 
+            onClick={() => setActiveSection('inicio')}
+            className="p-3 bg-white/5 border border-white/10 rounded-full hover:bg-white/10 transition-all"
+          >
+            <ChevronLeft className="h-6 w-6 text-red-600" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto pr-2 space-y-8 custom-scrollbar">
+          {/* Market Overview Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {marketData.map((item, idx) => (
+              <div key={idx} className="p-4 bg-white/5 border border-white/10 rounded-xl">
+                <p className="editorial-label text-[8px] text-white/40 tracking-widest mb-1">{item.label}</p>
+                <div className="flex items-baseline justify-between">
+                  <span className="text-xl font-light text-white">${item.value}</span>
+                  <span className={`text-[10px] ${item.change.startsWith('+') ? 'text-green-500' : 'text-red-500'}`}>
+                    {item.change}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {!result && !isLoading && (
+            <div className="h-full flex flex-col items-center justify-center text-center opacity-40">
+              <TrendingUp className="h-16 w-16 mb-4 text-red-600" />
+              <p className="editorial-label text-xs tracking-widest">ANALICE EL IMPACTO FINANCIERO DE SUS OPERACIONES</p>
+            </div>
+          )}
+
+          {isLoading && (
+            <div className="h-full flex flex-col items-center justify-center text-center">
+              <motion.div 
+                animate={{ rotate: 360 }}
+                transition={{ duration: 2, repeat: Infinity, ease: "linear" }}
+                className="mb-4"
+              >
+                <RefreshCw className="h-12 w-12 text-red-600" />
+              </motion.div>
+              <p className="editorial-label text-xs tracking-widest animate-pulse">ANALIZANDO MERCADOS...</p>
+            </div>
+          )}
+
+          {result && !isLoading && (
+            <div className="space-y-6">
+              <div className="flex gap-4 border-b border-white/10 pb-4">
+                {(['rapida', 'analitica', 'consejos'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    onClick={() => setActiveTabs(prev => ({ ...prev, [tipo]: tab }))}
+                    className={`editorial-label text-[10px] tracking-widest px-4 py-2 rounded-full transition-all ${
+                      activeTab === tab ? 'bg-red-600 text-white' : 'text-white/40 hover:text-white'
+                    }`}
+                  >
+                    {tab === 'rapida' ? 'RESUMEN' : tab === 'analitica' ? 'ESTRATEGIA' : 'CONSEJOS'}
+                  </button>
+                ))}
+              </div>
+
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="bg-white/5 border border-white/10 rounded-2xl p-8"
+              >
+                <div className="prose prose-invert max-w-none">
+                  <ReactMarkdown>
+                    {activeTab === 'rapida' ? result.resumen : activeTab === 'analitica' ? result.analitico : result.consejos || ""}
+                  </ReactMarkdown>
+                </div>
+              </motion.div>
+            </div>
+          )}
+        </div>
+
+        <div className="mt-8 relative">
+          <input 
+            type="text"
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && inputText.trim()) {
+                ejecutarGem(tipo, inputText, getInstruction(tipo));
+                setInputText("");
+              }
+            }}
+            placeholder="EJ: IMPACTO DEL DÓLAR MEP EN GANANCIAS..."
+            className="w-full bg-white/5 border border-white/10 rounded-full px-8 py-5 text-white text-xs editorial-label tracking-widest focus:outline-none focus:border-red-600/50 transition-all placeholder:text-white/20"
+          />
+          <button 
+            onClick={() => {
+              if (inputText.trim()) {
+                ejecutarGem(tipo, inputText, getInstruction(tipo));
+                setInputText("");
+              }
+            }}
+            className="absolute right-4 top-1/2 -translate-y-1/2 p-2 bg-red-600 rounded-full hover:bg-red-700 transition-colors"
+          >
+            <Search className="h-5 w-5 text-white" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderNoticias = () => {
+    const tipo = 'noticias';
+    const result = results[tipo];
+    const isLoading = loading[tipo];
+
+    return (
+      <div className="flex flex-col h-full w-full max-w-5xl mx-auto p-6 overflow-hidden">
+        <div className="flex items-center justify-between mb-8">
+          <div>
+            <h2 className="editorial-title text-4xl text-white mb-2">NOTICIAS</h2>
+            <p className="editorial-label text-white/40 text-[10px] tracking-[0.3em]">ACTUALIDAD LEGAL Y ECONÓMICA</p>
+          </div>
+          <button 
+            onClick={() => setActiveSection('inicio')}
+            className="p-3 bg-white/5 border border-white/10 rounded-full hover:bg-white/10 transition-all"
+          >
+            <ChevronLeft className="h-6 w-6 text-red-600" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto pr-2 space-y-8 custom-scrollbar">
+          {/* News Feed */}
+          <div className="space-y-4">
+            {news.map((item, idx) => (
+              <a 
+                key={idx}
+                href={item.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block p-6 bg-white/5 border border-white/10 rounded-2xl hover:bg-white/10 transition-all group"
+              >
+                <div className="flex justify-between items-start mb-2">
+                  <span className="editorial-label text-[8px] text-red-600 tracking-widest">{item.source}</span>
+                  <span className="editorial-label text-[8px] text-white/20 tracking-widest">{item.time}</span>
+                </div>
+                <h3 className="text-lg text-white font-light mb-2 group-hover:text-red-600 transition-colors">{item.title}</h3>
+                <p className="text-xs text-white/40 leading-relaxed line-clamp-2">{item.description}</p>
+              </a>
+            ))}
+          </div>
+
+          {isLoading && (
+            <div className="py-12 flex flex-col items-center justify-center text-center">
+              <motion.div 
+                animate={{ rotate: 360 }}
+                transition={{ duration: 2, repeat: Infinity, ease: "linear" }}
+                className="mb-4"
+              >
+                <RefreshCw className="h-12 w-12 text-red-600" />
+              </motion.div>
+              <p className="editorial-label text-xs tracking-widest animate-pulse">BUSCANDO NOVEDADES...</p>
+            </div>
+          )}
+
+          {result && !isLoading && (
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="mt-8 p-8 bg-red-600/5 border border-red-600/20 rounded-2xl"
+            >
+              <p className="editorial-label text-[10px] text-red-600 tracking-widest mb-4">ANÁLISIS DE IMPACTO</p>
+              <div className="prose prose-invert max-w-none">
+                <ReactMarkdown>{result.resumen}</ReactMarkdown>
+              </div>
+            </motion.div>
+          )}
+        </div>
+
+        <div className="mt-8 relative">
+          <input 
+            type="text"
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && inputText.trim()) {
+                ejecutarGem(tipo, inputText, getInstruction(tipo));
+                setInputText("");
+              }
+            }}
+            placeholder="ANALIZAR TEMA DE ACTUALIDAD..."
+            className="w-full bg-white/5 border border-white/10 rounded-full px-8 py-5 text-white text-xs editorial-label tracking-widest focus:outline-none focus:border-red-600/50 transition-all placeholder:text-white/20"
+          />
+          <button 
+            onClick={() => {
+              if (inputText.trim()) {
+                ejecutarGem(tipo, inputText, getInstruction(tipo));
+                setInputText("");
+              }
+            }}
+            className="absolute right-4 top-1/2 -translate-y-1/2 p-2 bg-red-600 rounded-full hover:bg-red-700 transition-colors"
+          >
+            <Search className="h-5 w-5 text-white" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderTramites = () => {
+    const tipo = 'tramites';
+    const result = results[tipo];
+    const isLoading = loading[tipo];
+    const activeTab = activeTabs[tipo] || 'rapida';
+
+    return (
+      <div className="flex flex-col h-full w-full max-w-5xl mx-auto p-6 overflow-hidden">
+        <div className="flex items-center justify-between mb-8">
+          <div>
+            <h2 className="editorial-title text-4xl text-white mb-2">TRÁMITES</h2>
+            <p className="editorial-label text-white/40 text-[10px] tracking-[0.3em]">GUÍA DE GESTIÓN ANTE ORGANISMOS</p>
+          </div>
+          <button 
+            onClick={() => setActiveSection('inicio')}
+            className="p-3 bg-white/5 border border-white/10 rounded-full hover:bg-white/10 transition-all"
+          >
+            <ChevronLeft className="h-6 w-6 text-red-600" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto pr-2 space-y-8 custom-scrollbar">
+          {!result && !isLoading && (
+            <div className="h-full flex flex-col items-center justify-center text-center opacity-40">
+              <FileSearch className="h-16 w-16 mb-4 text-red-600" />
+              <p className="editorial-label text-xs tracking-widest">CONSULTE REQUISITOS Y PASOS PARA TRÁMITES</p>
+            </div>
+          )}
+
+          {isLoading && (
+            <div className="h-full flex flex-col items-center justify-center text-center">
+              <motion.div 
+                animate={{ rotate: 360 }}
+                transition={{ duration: 2, repeat: Infinity, ease: "linear" }}
+                className="mb-4"
+              >
+                <RefreshCw className="h-12 w-12 text-red-600" />
+              </motion.div>
+              <p className="editorial-label text-xs tracking-widest animate-pulse">BUSCANDO GUÍAS OFICIALES...</p>
+            </div>
+          )}
+
+          {result && !isLoading && (
+            <div className="space-y-6">
+              <div className="flex gap-4 border-b border-white/10 pb-4">
+                {(['rapida', 'analitica', 'consejos'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    onClick={() => setActiveTabs(prev => ({ ...prev, [tipo]: tab }))}
+                    className={`editorial-label text-[10px] tracking-widest px-4 py-2 rounded-full transition-all ${
+                      activeTab === tab ? 'bg-red-600 text-white' : 'text-white/40 hover:text-white'
+                    }`}
+                  >
+                    {tab === 'rapida' ? 'RESUMEN' : tab === 'analitica' ? 'PASO A PASO' : 'CONSEJOS'}
+                  </button>
+                ))}
+              </div>
+
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="bg-white/5 border border-white/10 rounded-2xl p-8"
+              >
+                <div className="prose prose-invert max-w-none">
+                  <ReactMarkdown>
+                    {activeTab === 'rapida' ? result.resumen : activeTab === 'analitica' ? result.analitico : result.consejos || ""}
+                  </ReactMarkdown>
+                </div>
+              </motion.div>
+            </div>
+          )}
+        </div>
+
+        <div className="mt-8 relative">
+          <input 
+            type="text"
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && inputText.trim()) {
+                ejecutarGem(tipo, inputText, getInstruction(tipo));
+                setInputText("");
+              }
+            }}
+            placeholder="EJ: CÓMO DAR DE ALTA UN EMPLEADO EN ARCA..."
+            className="w-full bg-white/5 border border-white/10 rounded-full px-8 py-5 text-white text-xs editorial-label tracking-widest focus:outline-none focus:border-red-600/50 transition-all placeholder:text-white/20"
+          />
+          <button 
+            onClick={() => {
+              if (inputText.trim()) {
+                ejecutarGem(tipo, inputText, getInstruction(tipo));
+                setInputText("");
+              }
+            }}
+            className="absolute right-4 top-1/2 -translate-y-1/2 p-2 bg-red-600 rounded-full hover:bg-red-700 transition-colors"
+          >
+            <Search className="h-5 w-5 text-white" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderContent = () => {
+    switch (activeSection) {
+      case 'contable':
+        return renderTributario();
+      case 'laboral':
+        return renderLaboral();
+      case 'vencimientos':
+        return renderVencimientos();
+      case 'financiero':
+        return renderFinanciero();
+      case 'noticias':
+        return renderNoticias();
+      case 'tramites':
+        return renderTramites();
+      case 'inicio':
+      default:
+        return (
+          <div className="relative flex flex-col items-center justify-center w-full h-full">
+            <div className="relative flex flex-col items-center scale-75 transition-transform duration-1000">
+              {/* HAL 9000 EYE - EXACT PHOTO REPLICA */}
+              <div className="relative w-96 h-96 rounded-full bg-black flex items-center justify-center">
+              
+              {/* Brushed Aluminum Outer Ring - High Precision */}
+              <div className="absolute w-[380px] h-[380px] rounded-full bg-gradient-to-b from-[#f3f4f6] via-[#9ca3af] to-[#4b5563] p-[1px] shadow-[0_0_100px_rgba(0,0,0,1)]">
+                <div className="w-full h-full rounded-full bg-gradient-to-b from-[#ffffff] via-[#d1d5db] to-[#6b7280] flex items-center justify-center">
+                  {/* Inner Bezel Shadow */}
+                  <div className="w-[344px] h-[344px] rounded-full bg-gradient-to-b from-[#374151] to-[#111827] flex items-center justify-center">
+                    {/* Black Recessed Rim */}
+                    <div className="w-[336px] h-[336px] rounded-full bg-[#050505] shadow-[inset_0_0_40px_rgba(0,0,0,1)] flex items-center justify-center overflow-hidden">
+                      
+                      {/* The Lens Assembly */}
+                      <div className="relative w-[310px] h-[310px] rounded-full bg-black flex items-center justify-center">
+                        
+                        {/* Deep Red Glass Lens */}
+                        <div className="relative w-[300px] h-[300px] rounded-full overflow-hidden shadow-[inset_0_0_60px_rgba(0,0,0,0.9)]">
+                          {/* Base Red Gradient - Enhanced depth */}
+                          <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_#b91c1c_0%,_#7f1d1d_30%,_#450a0a_60%,_#000_100%)]" />
+                          
+                          {/* Speaking Expansion Animation - From inside out */}
+                          <AnimatePresence>
+                            {halStatus === 'speaking' && (
+                              <motion.div 
+                                initial={{ scale: 0.2, opacity: 0 }}
+                                animate={{ 
+                                  scale: [0.2, 1.5], 
+                                  opacity: [0, 0.6, 0] 
+                                }}
+                                exit={{ opacity: 0 }}
+                                transition={{ 
+                                  duration: 1.5, 
+                                  repeat: Infinity,
+                                  ease: "easeOut" 
+                                }}
+                                className="absolute inset-0 bg-[radial-gradient(circle_at_center,_#ff0000_0%,_transparent_70%)]"
+                              />
+                            )}
+                          </AnimatePresence>
+
+                          {/* Central Glow - More subtle */}
+                          <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_rgba(255,0,0,0.3)_0%,_transparent_60%)]" />
+                          
+                          {/* EXACT REFLECTIONS FROM PHOTO */}
+                          
+                          {/* 1. Central Ladder (Top Center) */}
+                          <div className="absolute top-[8%] left-1/2 -translate-x-1/2 flex flex-col items-center gap-[2px]">
+                            <div className="w-16 h-[3px] bg-white/30 rounded-full blur-[0.5px]" />
+                            <div className="w-12 h-[3px] bg-white/25 rounded-full blur-[0.5px]" />
+                            <div className="w-9 h-[2px] bg-white/20 rounded-full blur-[0.5px]" />
+                            <div className="w-6 h-[2px] bg-white/15 rounded-full blur-[0.5px]" />
+                          </div>
+
+                          {/* 2. Side Reflections (Large Blocks) */}
+                          {/* Top Left Block */}
+                          <div className="absolute top-[15%] left-[18%] w-14 h-8 bg-white/20 rounded-[40%] rotate-[-35deg] blur-[2px]" />
+                          {/* Top Right Block */}
+                          <div className="absolute top-[15%] right-[18%] w-14 h-8 bg-white/20 rounded-[40%] rotate-[35deg] blur-[2px]" />
+
+                          {/* 3. Lower Curved Sheen */}
+                          <div className="absolute bottom-[12%] left-1/2 -translate-x-1/2 w-48 h-12 bg-white/5 rounded-[100%] blur-xl" />
+
+                      {/* Glowing Core (The "Pupil") */}
+                          <div className="absolute inset-0 flex items-center justify-center">
+                            <motion.div 
+                              className="w-8 h-8 rounded-full bg-[#ffcc00]"
+                              animate={{
+                                scale: (halStatus === 'speaking' || halStatus === 'processing') ? [1, 1.15, 1] : 1,
+                                opacity: (halStatus === 'speaking' || halStatus === 'processing') ? [0.8, 1, 0.8] : 0.8,
+                                boxShadow: [
+                                  "0 0 15px rgba(255,204,0,0.6)",
+                                  "0 0 40px rgba(255,204,0,0.9)",
+                                  "0 0 15px rgba(255,204,0,0.6)"
+                                ]
+                              }}
+                              transition={{ 
+                                duration: 6, 
+                                repeat: Infinity, 
+                                ease: "easeInOut" 
+                              }}
+                            />
+                            {/* White Hotspot - Sharp center */}
+                            <div className="absolute w-2.5 h-2.5 rounded-full bg-white shadow-[0_0_10px_white,0_0_20px_rgba(255,255,255,0.5)]" />
+                          </div>
+
+                          {/* 5. Bubble Reflection - Realistic Glass Sheen */}
+                          <div className="absolute top-[3%] left-[15%] w-[70%] h-[35%] bg-gradient-to-b from-white/25 to-transparent rounded-[100%] blur-[4px] pointer-events-none" />
+                          <div className="absolute bottom-[5%] right-[20%] w-[40%] h-[15%] bg-gradient-to-t from-white/10 to-transparent rounded-[100%] blur-[6px] pointer-events-none" />
+                          
+                          {/* Glass Surface Gloss - Overall Sheen */}
+                          <div className="absolute inset-0 bg-[radial-gradient(circle_at_35%_35%,_rgba(255,255,255,0.15)_0%,_transparent_60%)]" />
+                        </div>
+
+                        {/* Lens Rim Detail */}
+                        <div className="absolute inset-0 rounded-full border-[1px] border-white/10 pointer-events-none" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+          {/* Status Text - Absolute positioned below to not push the eye */}
+          <div className="absolute top-[110%] left-1/2 -translate-x-1/2 text-center w-64 h-20">
+            <AnimatePresence mode="wait">
+              <motion.p 
+                key={halStatus}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                className="editorial-label text-red-600 tracking-[0.5em] text-[8px] font-bold uppercase"
+              >
+                {halStatus === 'idle' ? 'Sistema en Espera' : 
+                 halStatus === 'listening' ? 'Escuchando...' : 
+                 (halStatus === 'thinking' || halStatus === 'processing') ? 'PROCESANDO' : 
+                 'Transmitiendo Respuesta'}
+              </motion.p>
+            </AnimatePresence>
+            {halTranscript && halStatus !== 'idle' && (
+              <motion.p 
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 0.4 }}
+                className="mt-2 text-[7px] text-white italic max-w-xs mx-auto uppercase tracking-widest"
+              >
+                "{halTranscript}"
+              </motion.p>
+            )}
+          </div>
+        </div>
+
+          {/* Interaction Controls */}
+          <div className="absolute bottom-12 left-12 pointer-events-auto z-[70]">
+            <motion.button
+              whileHover={{ scale: 1.15 }}
+              whileTap={{ scale: 0.9 }}
+              onClick={() => {
+                if (isSpeaking) stopSpeaking();
+                setHalResponseText(null);
+                toggleSpeechRecognition('hal');
+              }}
+              className={`w-24 h-24 rounded-full flex items-center justify-center transition-all ${
+                halStatus === 'listening' ? 'bg-red-600 shadow-[0_0_40px_rgba(220,38,38,0.6)]' : 'bg-white/5 border border-white/10 hover:bg-white/10'
+              }`}
+            >
+              <Mic className={`h-10 w-10 ${halStatus === 'listening' ? 'text-white' : 'text-red-600'}`} />
+            </motion.button>
+          </div>
+        </div>
+      );
+    }
+  };
+
+  if (showSplash) {
+    return (
+      <div className="fixed inset-0 bg-[#0a192f] z-50 flex flex-col items-center justify-center overflow-hidden">
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 1.5, ease: "easeOut" }}
+          className="relative flex flex-col items-center w-full max-w-lg"
+        >
+          <div className="relative mb-12">
+              <motion.div 
+                initial={{ opacity: 0, scale: 0.9 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={{ duration: 1.2, ease: "easeOut" }}
+                className="w-32 h-32 border border-white flex items-center justify-center rotate-45"
+              >
+                <span className="editorial-title text-5xl font-light -rotate-45">JC</span>
+              </motion.div>
+          </div>
+
+          <div className="text-center w-full px-6">
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 1, delay: 0.5 }}
+            >
+              <h1 className="editorial-title text-[64px] leading-none mb-2">
+                J Chico
+              </h1>
+              
+              <div className="flex items-center justify-center gap-4 mb-16">
+                <div className="h-[1px] w-8 bg-white/20" />
+                <h2 className="editorial-label">
+                  & Asociados
+                </h2>
+                <div className="h-[1px] w-8 bg-white/20" />
+              </div>
+            </motion.div>
+
+            <motion.p
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 1.5, delay: 1.2 }}
+              className="editorial-title text-xl text-white/40 italic font-light tracking-widest"
+            >
+              consultas inteligentes
+            </motion.p>
+          </div>
+        </motion.div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 bg-black z-50 flex flex-col items-center justify-center overflow-hidden font-sans select-none">
+      {/* HAL 9000 EYE BACKGROUND (Always present for atmosphere) */}
+      <div className="absolute inset-0 opacity-10 pointer-events-none">
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_transparent_0%,_#000_100%)]" />
+        <motion.div 
+          animate={{ opacity: [0.05, 0.1, 0.05] }}
+          transition={{ duration: 4, repeat: Infinity }}
+          className="absolute inset-0 bg-[url('https://www.transparenttextures.com/patterns/carbon-fibre.png')] opacity-20"
+        />
+      </div>
+
+      {/* Main Content Area */}
+      <div className="w-full h-full flex flex-col items-center justify-center">
+        {renderContent()}
+      </div>
+
+        {/* Auditoría Documental Modal */}
+        <AnimatePresence>
+          {showUploadModal && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 backdrop-blur-sm p-6"
+            >
+              <motion.div
+                initial={{ scale: 0.9, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                exit={{ scale: 0.9, opacity: 0 }}
+                className="w-full max-w-md bg-[#050505] border border-red-600/30 rounded-3xl p-8 shadow-[0_0_100px_rgba(220,38,38,0.15)]"
+              >
+                <div className="flex items-center justify-between mb-8">
+                  <div className="flex items-center gap-3">
+                    <UploadCloud className="h-5 w-5 text-red-600" />
+                    <span className="editorial-label text-xs text-white tracking-[0.2em]">AUDITORÍA DOCUMENTAL</span>
+                  </div>
+                  <button 
+                    onClick={() => setShowUploadModal(false)}
+                    className="p-2 hover:bg-white/5 rounded-full transition-colors"
+                  >
+                    <X className="h-5 w-5 text-white/40" />
+                  </button>
+                </div>
+
+                <div 
+                  onClick={() => fileInputRef.current?.click()}
+                  className="border-2 border-dashed border-white/10 rounded-2xl p-12 flex flex-col items-center justify-center gap-4 hover:border-red-600/30 hover:bg-white/5 transition-all cursor-pointer group"
+                >
+                  <div className="w-16 h-16 rounded-full bg-white/5 flex items-center justify-center group-hover:scale-110 transition-transform">
+                    <FileText className="h-8 w-8 text-red-600" />
+                  </div>
+                  <div className="text-center">
+                    <p className="text-white text-sm font-light mb-1">Seleccione o arrastre el archivo</p>
+                    <p className="text-white/40 text-[10px] uppercase tracking-widest">PDF, EXCEL, WORD O IMAGEN</p>
+                  </div>
+                </div>
+
+                <div className="mt-8 flex items-start gap-4 p-4 bg-red-600/5 rounded-xl border border-red-600/10">
+                  <div className="mt-1 w-1.5 h-1.5 rounded-full bg-red-600 shrink-0" />
+                  <p className="text-[10px] text-white/60 leading-relaxed uppercase tracking-wider">
+                    EL SISTEMA REALIZARÁ UNA LECTURA ÓPTICA Y ANÁLISIS TÉCNICO BAJO NORMATIVA ARGENTINA VIGENTE.
+                  </p>
+                </div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Hidden File Input */}
+        <input type="file" ref={fileInputRef} className="hidden" onChange={async (e) => {
+          const file = e.target.files?.[0];
+          console.log("Archivo seleccionado:", file?.name, file?.type);
+          if (file) {
+            // CIERRE INMEDIATO DEL CUADRO PARA VOLVER A HAL
+            setShowUploadModal(false);
+            setHalResponseText(null);
+            setRoomFileType(file.type);
+            
+            if (file.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' || file.type === 'application/vnd.ms-excel') {
+              const reader = new FileReader();
+              reader.onload = (evt) => {
+                const bstr = evt.target?.result;
+                const wb = XLSX.read(bstr, { type: 'binary' });
+                const wsname = wb.SheetNames[0];
+                const ws = wb.Sheets[wsname];
+                const data = XLSX.utils.sheet_to_csv(ws);
+                setRoomFileText(data);
+                setRoomImage(null);
+                analizarDocumento("Analiza este documento.", data, null, file.type);
+              };
+              reader.readAsBinaryString(file);
+            } else if (file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
+              const reader = new FileReader();
+              reader.onload = async (evt) => {
+                const arrayBuffer = evt.target?.result as ArrayBuffer;
+                const result = await mammoth.extractRawText({ arrayBuffer });
+                setRoomFileText(result.value);
+                setRoomImage(null);
+                analizarDocumento("Analiza este documento.", result.value, null, file.type);
+              };
+              reader.readAsArrayBuffer(file);
+            } else if (file.type === 'application/pdf') {
+              const reader = new FileReader();
+              reader.onload = (evt) => {
+                const pdfData = evt.target?.result as string;
+                setRoomImage(pdfData);
+                setRoomFileText(null);
+                analizarDocumento("Analiza este documento.", null, pdfData, file.type);
+              };
+              reader.readAsDataURL(file);
+            } else {
+              const reader = new FileReader();
+              reader.onload = (evt) => {
+                const imgData = evt.target?.result as string;
+                setRoomImage(imgData);
+                setRoomFileText(null);
+                analizarDocumento("Analiza este documento.", null, imgData, file.type);
+              };
+              reader.readAsDataURL(file);
+            }
+          }
+        }} />
+      </div>
+    );
+}
+
